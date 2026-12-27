@@ -27,6 +27,7 @@ export type UserRole =
 
 export interface TeamMember {
   id: string;
+  username?: string;
   name: string;
   role: UserRole;
   department: string;
@@ -114,6 +115,8 @@ export interface DocumentItem {
   uploadedBy: string;
   fileSize: string;
   status: 'معتبر' | 'در انتظار پاسخ' | 'منقضی‌شده' | 'بایگانی';
+  downloadUrl?: string | null;
+  originalFilename?: string | null;
 }
 
 export interface ExpenseItem {
@@ -136,6 +139,8 @@ export interface TimelineEvent {
   type: 'stage' | 'task' | 'doc' | 'decision' | 'blocker' | 'expense' | 'comment';
   title: string;
   detail: string;
+  attachmentUrl?: string | null;
+  attachmentName?: string | null;
 }
 
 export interface MineFile {
@@ -222,6 +227,49 @@ export interface OfflineChange {
   id: string;
   timestamp: string;
   description: string;
+}
+
+export interface SmartAlertItem {
+  id: string;
+  mineId: string;
+  mineName: string;
+  category: string;
+  severity: string;
+  title: string;
+  message: string;
+}
+
+export interface NotificationLogItem {
+  id: string;
+  date: string;
+  time: string;
+  channel: string;
+  recipient: string;
+  severity: string;
+  message: string;
+  status: string;
+  errorDetail?: string | null;
+}
+
+export interface GisLayerItem {
+  id: string;
+  name: string;
+  fileFormat: string;
+  mineId?: string | null;
+  uploadedBy: string;
+  date: string;
+  featureCount: number;
+  geojson: {
+    type: 'FeatureCollection';
+    features: Array<{
+      type: 'Feature';
+      properties?: Record<string, unknown>;
+      geometry: {
+        type: string;
+        coordinates: unknown;
+      };
+    }>;
+  };
 }
 
 export type ActiveTab =

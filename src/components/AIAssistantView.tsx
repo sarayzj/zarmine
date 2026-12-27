@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { AlertTriangle, Bot, CheckCircle2, Send, Sparkles, TrendingUp } from 'lucide-react';
+import { AlertTriangle, Bot, CheckCircle2, FileText, KeyRound, Send, Sparkles, TrendingUp } from 'lucide-react';
 import type { MineFile, StageDefinition, TaskItem, TeamMember } from '../types/zarmine';
+import { apiRequest } from '../utils/apiClient';
 import { formatToman, toFaDigits } from '../utils/exportUtils';
 
 interface AIAssistantViewProps {
@@ -8,6 +9,7 @@ interface AIAssistantViewProps {
   tasks: TaskItem[];
   stages: StageDefinition[];
   team: TeamMember[];
+  useBackend?: boolean;
   onSelectMine: (mineId: string) => void;
 }
 
@@ -16,6 +18,7 @@ interface ChatMessage {
   sender: 'ai' | 'user';
   text: string;
   time: string;
+  provider?: string;
 }
 
 export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
@@ -23,12 +26,13 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
   tasks,
   stages,
   team,
+  useBackend = false,
   onSelectMine,
 }) => {
   const getStage = (id: string) => stages.find((s) => s.id === id)?.shortTitle || '';
   const getUser = (id: string) => team.find((u) => u.id === id)?.name || '';
 
-  const buildDynamicReply = (prompt: string): string => {
+  const buildLocalFallback = (prompt: string): string => {
     const delayed = mines.filter((m) => m.isDelayed);
     const decisions = mines.filter((m) => m.needsManagerDecision);
     const stagnant = mines.filter((m) => m.daysSinceLastUpdate >= 10);
@@ -38,27 +42,11 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
     if (prompt.includes('غنی‌آباد') || prompt.includes('غنی اباد')) {
       const m = mines.find((x) => x.id === 'm-ghaniabad');
       if (m) {
-        return `تحلیل هوشمند پرونده غنی‌آباد:\n• مرحله فعلی: ${getStage(m.stageId)} (${toFaDigits(m.stageTasksCompleted)} از ${toFaDigits(m.stageTasksTotal)} فعالیت تأییدشده).\n• آخرین اقدام: ${m.lastAction} (${m.lastActionDate}).\n• ریسک اصلی: طولانی شدن بررسی کمیته فنی صمت استان. پیشنهاد اقدام بعدی: پیگیری حضوری توسط ${getUser(m.nextActionOwnerId)} همراه با تسریع تأیید قرارداد برق ۳۳ کیلوولت تا بلافاصله پس از صدور پروانه، تجهیز کارگاه بدون وقفه آغاز شود.`;
+        return `تحلیل هوشمند پرونده غنی‌آباد:\n• مرحله فعلی: ${getStage(m.stageId)} (${toFaDigits(m.stageTasksCompleted)} از ${toFaDigits(m.stageTasksTotal)} فعالیت تأییدشده).\n• آخرین اقدام: ${m.lastAction} (${m.lastActionDate}).\n• پیشنهاد اقدام بعدی: پیگیری حضوری توسط ${getUser(m.nextActionOwnerId)} همراه با تسریع تأیید قرارداد برق ۳۳ کیلوولت.`;
       }
     }
 
-    if (prompt.includes('ملوند') || prompt.includes('حقوقی')) {
-      const m = mines.find((x) => x.id === 'm-malvand');
-      if (m) {
-        return `ارزیابی ریسک حقوقی محدوده ملوند:\n• وضعیت: ${m.status} — دارای ادعای معارض روی ۲.۵ کیلومتر مربع بخش غربی.\n• مستندات آماده: نقشه UTM و نظر کارشناس رسمی دادگستری ثبت شده است.\n• پیشنهاد ZarMine AI: با توجه به عیار بالای مس (۰.۹۱٪) و زمان‌بر بودن دادرسی (۶ تا ۱۲ ماه)، پیشنهاد می‌شود در کارتابل تصمیمات، سقف توافق مالی کنترل‌شده (حداکثر ۱ میلیارد تومان) همراه با ثبت هم‌زمان اظهارنامه رسمی به تصویب برسد.`;
-      }
-    }
-
-    if (prompt.includes('مانع') || prompt.includes('تأخیر') || prompt.includes('بحرانی')) {
-      return `شناسایی موانع بحرانی و پرونده‌های دارای تأخیر (${toFaDigits(delayed.length)} مورد):\n${delayed
-        .map(
-          (m, idx) =>
-            `${toFaDigits(idx + 1)}. ${m.name} (${m.province}): ${m.obstacles} — مسئول: ${getUser(m.nextActionOwnerId)} (موعد: ${m.nextActionDueDate}).`
-        )
-        .join('\n')}\n\nپیشنهاد اقدام فوری: رفع نقص مفاصاحساب بیمه نیزار پیش از سررسید قانونی پروانه (۲۰ بهمن) و تعیین تکلیف پرونده بلاتکلیف تخت‌سلیمان (${toFaDigits(stagnant[0]?.daysSinceLastUpdate || 14)} روز بدون گزارش).`;
-    }
-
-    return `گزارش خلاصه مدیریتی هوشمند (۵ دی ۱۴۰۵):\n• تعداد کل محدوده‌ها: ${toFaDigits(mines.length)} پرونده فعال | کل بودجه مصرف‌شده: ${formatToman(totalSpent)} از ${formatToman(totalBudget)} (${toFaDigits(Math.round((totalSpent / Math.max(totalBudget, 1)) * 100))}٪).\n• اولویت ۱ (تصمیم مدیرعامل): ${decisions.map((d) => d.name).join(' و ') || 'ندارد'}.\n• اولویت ۲ (رفع مانع و تأخیر): ${delayed.map((d) => d.name).join(' و ') || 'ندارد'}.\n• پرونده‌های بلاتکلیف (+۱۰ روز): ${stagnant.map((s) => `${s.name} (${toFaDigits(s.daysSinceLastUpdate)} روز)`).join('، ') || 'ندارد'}.\n• تعداد کل فعالیت‌های باز: ${toFaDigits(tasks.filter((t) => t.status !== 'تکمیل شده').length)} فعالیت.`;
+    return `گزارش خلاصه مدیریتی هوشمند (۵ دی ۱۴۰۵):\n• کل محدوده‌ها: ${toFaDigits(mines.length)} پرونده فعال | بودجه مصرف‌شده: ${formatToman(totalSpent)} از ${formatToman(totalBudget)}.\n• اولویت ۱ (تصمیم مدیرعامل): ${decisions.map((d) => d.name).join(' و ') || 'ندارد'}.\n• اولویت ۲ (تأخیر/مانع): ${delayed.map((d) => d.name).join(' و ') || 'ندارد'}.\n• پرونده‌های بلاتکلیف (+۱۰ روز): ${stagnant.map((s) => `${s.name} (${toFaDigits(s.daysSinceLastUpdate)} روز)`).join('، ') || 'ندارد'}.\n• فعالیت‌های باز: ${toFaDigits(tasks.filter((t) => t.status !== 'تکمیل شده').length)} مورد.`;
   };
 
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -66,21 +54,91 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
       id: 'm1',
       sender: 'ai',
       time: '۲۰:۳۵',
-      text: buildDynamicReply('خلاصه مدیریتی'),
+      text: buildLocalFallback('خلاصه مدیریتی'),
+      provider: useBackend ? 'متصل به موتور تحلیل ZarMine' : 'تحلیلگر محلی',
     },
   ]);
   const [input, setInput] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [asking, setAsking] = useState(false);
+  const [pdfFile, setPdfFile] = useState<File | null>(null);
+  const [summarizingPdf, setSummarizingPdf] = useState(false);
 
-  const handleAsk = (question: string) => {
+  const handleAsk = async (question: string) => {
     const q = question.trim();
-    if (!q) return;
-    const reply = buildDynamicReply(q);
+    if (!q || asking) return;
+    setMessages((prev) => [...prev, { id: `u-${Date.now()}`, sender: 'user', text: q, time: 'الان' }]);
+    setInput('');
+
+    if (!useBackend) {
+      setMessages((prev) => [
+        ...prev,
+        { id: `a-${Date.now() + 1}`, sender: 'ai', text: buildLocalFallback(q), time: 'الان', provider: 'تحلیلگر محلی' },
+      ]);
+      return;
+    }
+
+    setAsking(true);
+    try {
+      const res = await apiRequest<{ reply: string; provider: string }>('/api/ai/chat', {
+        method: 'POST',
+        body: { question: q, apiKey: apiKey.trim() || undefined },
+      });
+      setMessages((prev) => [
+        ...prev,
+        { id: `a-${Date.now() + 1}`, sender: 'ai', text: res.reply, time: 'الان', provider: res.provider },
+      ]);
+    } catch {
+      setMessages((prev) => [
+        ...prev,
+        { id: `a-${Date.now() + 1}`, sender: 'ai', text: buildLocalFallback(q), time: 'الان', provider: 'Fallback' },
+      ]);
+    } finally {
+      setAsking(false);
+    }
+  };
+
+  const handleSummarizePdf = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pdfFile || summarizingPdf) return;
+    setSummarizingPdf(true);
     setMessages((prev) => [
       ...prev,
-      { id: `u-${Date.now()}`, sender: 'user', text: q, time: 'الان' },
-      { id: `a-${Date.now() + 1}`, sender: 'ai', text: reply, time: 'الان' },
+      { id: `u-${Date.now()}`, sender: 'user', text: `خلاصه‌سازی سند PDF: ${pdfFile.name}`, time: 'الان' },
     ]);
-    setInput('');
+    try {
+      const fd = new FormData();
+      fd.append('file', pdfFile);
+      if (apiKey.trim()) fd.append('apiKey', apiKey.trim());
+      const res = await apiRequest<{ summary: string; provider: string; pages: number }>('/api/ai/summarize-pdf', {
+        method: 'POST',
+        body: fd,
+        isFormData: true,
+      });
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now() + 1}`,
+          sender: 'ai',
+          text: res.summary,
+          time: 'الان',
+          provider: `${res.provider} (${toFaDigits(res.pages)} صفحه)`,
+        },
+      ]);
+      setPdfFile(null);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now() + 1}`,
+          sender: 'ai',
+          text: err instanceof Error ? err.message : 'خطا در خلاصه‌سازی PDF',
+          time: 'الان',
+        },
+      ]);
+    } finally {
+      setSummarizingPdf(false);
+    }
   };
 
   const quickPrompts = [
@@ -92,15 +150,56 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
 
   return (
     <div className="space-y-4">
-      <div className="bg-gradient-to-l from-[#12333D] to-[#1D7A6E] text-white rounded-2xl p-5 shadow-xs">
-        <h1 className="text-lg font-bold flex items-center gap-2">
-          <Sparkles className="w-5 h-5 text-amber-300" />
-          دستیار هوشمند تحلیلی ZarMine AI
-        </h1>
-        <p className="text-xs text-slate-200 mt-1">
-          تحلیل لحظه‌ای وضعیت معادن، شناسایی گلوگاه‌ها و پرونده‌های بلاتکلیف، پیشنهاد اقدام بعدی و تولید گزارش مدیریتی
-        </p>
+      <div className="bg-gradient-to-l from-[#12333D] to-[#1D7A6E] text-white rounded-2xl p-5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-bold flex items-center gap-2">
+            <Sparkles className="w-5 h-5 text-amber-300" />
+            دستیار هوشمند تحلیلی و خلاصه‌ساز PDF (ZarMine AI)
+          </h1>
+          <p className="text-xs text-slate-200 mt-1">
+            تحلیل زنده دیتابیس معادن، خلاصه‌سازی نامه‌های اداری و گزارش‌های PDF، و اتصال مستقیم به مدل زبانی واقعی (OpenRouter LLM)
+          </p>
+        </div>
+        {useBackend && (
+          <div className="flex items-center gap-2 bg-white/10 px-3 py-2 rounded-xl text-xs">
+            <KeyRound className="w-4 h-4 text-amber-300 shrink-0" />
+            <input
+              type="password"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              placeholder="کلید اختیاری OpenRouter API Key..."
+              dir="ltr"
+              className="bg-transparent text-white placeholder:text-slate-300 focus:outline-none w-52 text-left"
+            />
+          </div>
+        )}
       </div>
+
+      {/* Real PDF Summarizer Bar (Phase 4) */}
+      {useBackend && (
+        <form
+          onSubmit={handleSummarizePdf}
+          className="bg-white rounded-2xl border border-teal-200 p-4 flex flex-col sm:flex-row sm:items-center gap-3 text-xs shadow-xs"
+        >
+          <div className="flex items-center gap-2 font-bold text-[#12333D] shrink-0">
+            <FileText className="w-4 h-4 text-[#1D7A6E]" />
+            خلاصه‌سازی هوشمند نامه‌ها و گزارش‌های PDF:
+          </div>
+          <input
+            type="file"
+            accept=".pdf"
+            onChange={(e) => setPdfFile(e.target.files?.[0] || null)}
+            className="flex-1 text-xs file:ml-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-teal-50 file:text-teal-800 file:font-semibold"
+          />
+          <button
+            type="submit"
+            disabled={!pdfFile || summarizingPdf}
+            className="bg-[#12333D] hover:bg-[#1D7A6E] disabled:opacity-50 text-white font-semibold px-4 py-2 rounded-xl cursor-pointer shrink-0"
+          >
+            {summarizingPdf ? 'در حال استخراج و تحلیل PDF...' : 'استخراج متن و خلاصه‌سازی PDF'}
+          </button>
+        </form>
+      )}
 
       {/* Live AI Insights Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
@@ -113,8 +212,7 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
             گلوگاه شناسایی‌شده: نیزار
           </div>
           <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-            ۴۵ روز تا انقضای قانونی پروانه اکتشاف نیزار باقی مانده و نقص بیمه مالک قبلی باعث تأخیر شده است. اولویت پیگیری
-            فوری پیشنهاد می‌شود.
+            ۴۵ روز تا انقضای قانونی پروانه اکتشاف نیزار باقی مانده و نقص بیمه مالک قبلی باعث تأخیر شده است.
           </p>
         </div>
 
@@ -127,7 +225,7 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
             فرصت زمان‌دار: مزایده کوه سرخ
           </div>
           <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-            عیار ۱.۰۵٪ مس اکسیدی و مهلت ۱۳ روزه تا بسته‌شدن سامانه ستاد. تأیید سقف قیمت پیشنهادی پیش از ۱۰ دی حیاتی است.
+            عیار ۱.۰۵٪ مس اکسیدی و مهلت ۱۳ روزه تا بسته‌شدن سامانه ستاد. تأیید سقف قیمت پیشنهادی حیاتی است.
           </p>
         </div>
 
@@ -140,7 +238,7 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
             بهترین پیشرفت عملیاتی: چاه‌زرد
           </div>
           <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-            ۸۰٪ فعالیت‌های مرحله عملیات اکتشافی تکمیل شده است؛ آماده برنامه‌ریزی برای پرونده گواهی کشف در بهمن‌ماه.
+            ۸۰٪ فعالیت‌های مرحله عملیات اکتشافی تکمیل شده است؛ آماده برنامه‌ریزی برای پرونده گواهی کشف.
           </p>
         </div>
       </div>
@@ -161,10 +259,7 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
 
         <div className="p-4 space-y-3 max-h-[380px] overflow-y-auto bg-slate-50/50">
           {messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`flex ${msg.sender === 'user' ? 'justify-start' : 'justify-end'}`}
-            >
+            <div key={msg.id} className={`flex ${msg.sender === 'user' ? 'justify-start' : 'justify-end'}`}>
               <div
                 className={`max-w-2xl rounded-2xl p-3.5 text-xs leading-relaxed whitespace-pre-line shadow-xs ${
                   msg.sender === 'user'
@@ -174,7 +269,7 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
               >
                 <div className="flex items-center gap-1.5 font-bold mb-1 text-[11px] opacity-80">
                   {msg.sender === 'ai' ? <Bot className="w-3.5 h-3.5 text-[#1D7A6E]" /> : null}
-                  {msg.sender === 'ai' ? 'دستیار هوشمند ZarMine' : 'شما'} • {msg.time}
+                  {msg.sender === 'ai' ? `دستیار ZarMine${msg.provider ? ` • ${msg.provider}` : ''}` : 'شما'} • {msg.time}
                 </div>
                 {msg.text}
               </div>
@@ -197,10 +292,11 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
           />
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 bg-[#1D7A6E] hover:bg-[#166258] text-white text-xs font-semibold px-4 py-2.5 rounded-xl cursor-pointer"
+            disabled={asking}
+            className="inline-flex items-center gap-1.5 bg-[#1D7A6E] hover:bg-[#166258] disabled:opacity-50 text-white text-xs font-semibold px-4 py-2.5 rounded-xl cursor-pointer"
           >
             <Send className="w-3.5 h-3.5" />
-            ارسال
+            {asking ? 'در حال تحلیل...' : 'ارسال'}
           </button>
         </form>
       </div>

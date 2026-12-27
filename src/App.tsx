@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
@@ -6,6 +6,7 @@ import {
   Gavel,
   Inbox,
   LayoutDashboard,
+  LogOut,
   MapPin,
   Menu,
   Mountain,
@@ -23,15 +24,20 @@ import type {
   AutomationRule,
   DocumentItem,
   ExpenseItem,
+  GisLayerItem,
   MeetingItem,
   MineFile,
+  NotificationLogItem,
   OfflineChange,
   OwnershipType,
   ProjectItem,
+  SmartAlertItem,
   StageDefinition,
   TaskItem,
   TaskStatus,
+  TeamMember,
   TimelineEvent,
+  UserRole,
 } from './types/zarmine';
 import {
   INITIAL_AUDIT_LOGS,
@@ -46,7 +52,10 @@ import {
   INITIAL_TEAM,
   INITIAL_TIMELINE,
 } from './data/mockData';
+import { apiRequest, getAuthToken, setAuthToken } from './utils/apiClient';
 import { downloadJsonBackup, toFaDigits } from './utils/exportUtils';
+import { idbClear, idbEnqueue, idbGetAll } from './utils/offlineDb';
+import { LoginView } from './components/LoginView';
 import { DashboardView } from './components/DashboardView';
 import { MineDossierView } from './components/MineDossierView';
 import { GISMapView } from './components/GISMapView';
@@ -57,13 +66,37 @@ import { ReportsAndFinanceView } from './components/ReportsAndFinanceView';
 import { AIAssistantView } from './components/AIAssistantView';
 import { OrgAndSettingsView } from './components/OrgAndSettingsView';
 
+interface BootstrapPayload {
+  currentUser: TeamMember;
+  team: TeamMember[];
+  stages: StageDefinition[];
+  mines: MineFile[];
+  projects: ProjectItem[];
+  tasks: TaskItem[];
+  documents: DocumentItem[];
+  expenses: ExpenseItem[];
+  timeline: TimelineEvent[];
+  meetings: MeetingItem[];
+  automationRules: AutomationRule[];
+  auditLogs: AuditLogItem[];
+  gisLayers: GisLayerItem[];
+  alerts: SmartAlertItem[];
+  notificationLogs: NotificationLogItem[];
+}
+
 export function App() {
+  // Backend & Auth State
+  const [authChecked, setAuthChecked] = useState(false);
+  const [backendAvailable, setBackendAvailable] = useState(true);
+  const [useBackend, setUseBackend] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [selectedMineId, setSelectedMineId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [team] = useState(INITIAL_TEAM);
-  const [currentUserId, setCurrentUserId] = useState(INITIAL_TEAM[0].id); // CEO by default
+  const [team, setTeam] = useState<TeamMember[]>(INITIAL_TEAM);
+  const [currentUserId, setCurrentUserId] = useState(INITIAL_TEAM[0].id);
   const currentUser = team.find((u) => u.id === currentUserId) || team[0];
 
   const [stages, setStages] = useState<StageDefinition[]>(INITIAL_STAGES);
@@ -76,8 +109,11 @@ export function App() {
   const [meetings, setMeetings] = useState<MeetingItem[]>(INITIAL_MEETINGS);
   const [automationRules, setAutomationRules] = useState<AutomationRule[]>(INITIAL_AUTOMATION_RULES);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>(INITIAL_AUDIT_LOGS);
+  const [gisLayers, setGisLayers] = useState<GisLayerItem[]>([]);
+  const [alerts, setAlerts] = useState<SmartAlertItem[]>([]);
+  const [notificationLogs, setNotificationLogs] = useState<NotificationLogItem[]>([]);
 
-  // Offline Mode & Sync Queue (Requirement 26)
+  // Real IndexedDB Offline Sync Queue (Phase 4)
   const [isOffline, setIsOffline] = useState(false);
   const [offlineQueue, setOfflineQueue] = useState<OfflineChange[]>([]);
 
@@ -92,63 +128,139 @@ export function App() {
   const [nmMineral, setNmMineral] = useState('مس و طلا');
   const [nmOwnership, setNmOwnership] = useState<OwnershipType>('مورد تقاضا');
 
+  const notify = (msg: string) => setToast(msg);
+
+  const loadBootstrap = useCallback(async () => {
+    const data = await apiRequest<BootstrapPayload>('/api/bootstrap');
+    setTeam(data.team);
+    setCurrentUserId(data.currentUser.id);
+    setStages(data.stages);
+    setMines(data.mines);
+    setProjects(data.projects);
+    setTasks(data.tasks);
+    setDocuments(data.documents);
+    setExpenses(data.expenses);
+    setTimeline(data.timeline);
+    setMeetings(data.meetings);
+    setAutomationRules(data.automationRules);
+    setAuditLogs(data.auditLogs);
+    setGisLayers(data.gisLayers || []);
+    setAlerts(data.alerts || []);
+    setNotificationLogs(data.notificationLogs || []);
+  }, []);
+
+  // Check backend health & existing JWT session on mount
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch('/api/health');
+        if (!res.ok) throw new Error('no backend');
+        if (!active) return;
+        setBackendAvailable(true);
+        const token = getAuthToken();
+        if (token) {
+          try {
+            await loadBootstrap();
+            if (!active) return;
+            setUseBackend(true);
+            setIsAuthenticated(true);
+          } catch {
+            setAuthToken(null);
+          }
+        }
+      } catch {
+        if (!active) return;
+        setBackendAvailable(false);
+      } finally {
+        if (active) setAuthChecked(true);
+      }
+
+      const queued = await idbGetAll();
+      if (active && queued.length > 0) {
+        setOfflineQueue(queued.map((q) => ({ id: q.id, timestamp: q.timestamp, description: q.description })));
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [loadBootstrap]);
+
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 4000);
+    const t = setTimeout(() => setToast(null), 4500);
     return () => clearTimeout(t);
   }, [toast]);
 
-  const notify = (msg: string) => setToast(msg);
-
-  const recordAction = (action: string, target: string, details: string) => {
-    const nowTime = new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' });
-    const entry: AuditLogItem = {
-      id: `al-${Date.now()}`,
-      date: '۱۴۰۵/۱۰/۰۵',
-      time: nowTime,
-      userName: currentUser.name,
-      role: currentUser.role,
-      action,
-      target,
-      details,
-    };
-    setAuditLogs((prev) => [entry, ...prev]);
-
-    if (isOffline) {
-      const qItem: OfflineChange = {
-        id: `off-${Date.now()}`,
-        timestamp: nowTime,
-        description: `${action} — ${target}`,
-      };
-      setOfflineQueue((prev) => {
-        const next = [qItem, ...prev];
-        try {
-          localStorage.setItem('zarmine_offline_queue', JSON.stringify(next));
-        } catch {
-          // ignore storage quota errors
-        }
-        return next;
-      });
+  const handleLoginSuccess = async (user: TeamMember) => {
+    setUseBackend(true);
+    setCurrentUserId(user.id);
+    try {
+      await loadBootstrap();
+      setIsAuthenticated(true);
+      notify(`خوش آمدید، ${user.name} (${user.role})`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'خطا در بارگذاری اطلاعات');
     }
   };
 
-  const handleToggleOffline = () => {
+  const handleLogout = () => {
+    setAuthToken(null);
+    setIsAuthenticated(false);
+    setUseBackend(false);
+    notify('از حساب کاربری خارج شدید.');
+  };
+
+  // Helper to either call real API or queue into IndexedDB when offline
+  const mutateOrQueue = async (
+    endpoint: string,
+    method: 'POST' | 'PATCH' | 'PUT',
+    body: unknown,
+    description: string
+  ): Promise<boolean> => {
+    if (!useBackend) return true;
+    const nowTime = new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' });
+    if (isOffline) {
+      const qId = `off-${Date.now()}`;
+      await idbEnqueue({ id: qId, timestamp: nowTime, description, endpoint, method, body });
+      setOfflineQueue((prev) => [{ id: qId, timestamp: nowTime, description }, ...prev]);
+      return true;
+    }
+    try {
+      await apiRequest(endpoint, { method, body });
+      await loadBootstrap();
+      return true;
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'خطا در ثبت اطلاعات روی سرور');
+      return false;
+    }
+  };
+
+  const handleToggleOffline = async () => {
     if (isOffline) {
       setIsOffline(false);
-      if (offlineQueue.length > 0) {
-        notify(`${toFaDigits(offlineQueue.length)} تغییر آفلاین با موفقیت با سرور همگام‌سازی شد.`);
-        setOfflineQueue([]);
-        try {
-          localStorage.removeItem('zarmine_offline_queue');
-        } catch {
-          // ignore
+      const queued = await idbGetAll();
+      if (queued.length > 0 && useBackend) {
+        let synced = 0;
+        for (const item of queued) {
+          try {
+            await apiRequest(item.endpoint, { method: item.method, body: item.body });
+            synced += 1;
+          } catch {
+            // continue syncing remaining items
+          }
         }
+        await idbClear();
+        setOfflineQueue([]);
+        await loadBootstrap();
+        notify(`${toFaDigits(synced)} تغییر ذخیره شده در IndexedDB با موفقیت با سرور همگام‌سازی شد.`);
       } else {
+        setOfflineQueue([]);
         notify('اتصال اینترنت برقرار شد.');
       }
     } else {
       setIsOffline(true);
-      notify('حالت آفلاین فعال شد؛ تغییرات به‌صورت محلی ذخیره و پس از اتصال همگام‌سازی می‌شوند.');
+      notify('حالت آفلاین (IndexedDB) فعال شد؛ تغییرات روی دستگاه ذخیره و پس از اتصال ارسال می‌شوند.');
     }
   };
 
@@ -158,274 +270,206 @@ export function App() {
     setMobileMenuOpen(false);
   };
 
-  const handleUpdateMine = (mineId: string, patch: Partial<MineFile>, logAction: string) => {
+  const handleUpdateMine = async (mineId: string, patch: Partial<MineFile>, logAction: string) => {
     const mineName = mines.find((m) => m.id === mineId)?.name || mineId;
     setMines((prev) => prev.map((m) => (m.id === mineId ? { ...m, ...patch } : m)));
-    setTimeline((prev) => [
+    const ok = await mutateOrQueue(
+      `/api/mines/${mineId}`,
+      'PATCH',
       {
-        id: `tl-${Date.now()}`,
-        mineId,
-        date: '۱۴۰۵/۱۰/۰۵',
-        time: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-        userName: currentUser.name,
-        type: 'task',
-        title: logAction,
-        detail: patch.lastAction || 'اطلاعات پرونده به‌روزرسانی شد.',
+        lastAction: patch.lastAction,
+        nextAction: patch.nextAction,
+        obstacles: patch.obstacles,
+        delayReason: patch.delayReason,
+        status: patch.status,
+        logAction,
       },
-      ...prev,
-    ]);
-    recordAction(logAction, `پرونده ${mineName}`, patch.lastAction || 'به‌روزرسانی اطلاعات');
-    notify(`پرونده ${mineName} به‌روزرسانی شد.`);
+      `${logAction} — ${mineName}`
+    );
+    if (ok) notify(`پرونده ${mineName} به‌روزرسانی شد.`);
   };
 
-  const handleAdvanceStage = (mineId: string, nextStageId: string, docTitle: string) => {
+  const handleAdvanceStage = async (mineId: string, nextStageId: string, docTitle: string) => {
     const mine = mines.find((m) => m.id === mineId);
-    const prevStageId = mine?.stageId || '';
     const nextStage = stages.find((s) => s.id === nextStageId);
     if (!mine || !nextStage) return;
 
+    if (useBackend && !isOffline) {
+      try {
+        const res = await apiRequest<{ automationNote?: string }>(`/api/mines/${mineId}/advance-stage`, {
+          method: 'POST',
+          body: { nextStageId, docTitle },
+        });
+        await loadBootstrap();
+        notify(`محدوده ${mine.name} به مرحله «${nextStage.shortTitle}» ارتقا یافت.${res.automationNote || ''}`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'دسترسی ارتقا مرحله توسط سرور رد شد.');
+      }
+      return;
+    }
+
     setMines((prev) =>
       prev.map((m) =>
         m.id === mineId
-          ? {
-              ...m,
-              stageId: nextStageId,
-              stageTasksCompleted: 0,
-              stageTasksTotal: 4,
-              lastAction: `ارتقا به مرحله ${nextStage.shortTitle} با ثبت مدرک «${docTitle}»`,
-              lastActionDate: '۱۴۰۵/۱۰/۰۵',
-              lastUpdatedDate: '۱۴۰۵/۱۰/۰۵',
-              daysSinceLastUpdate: 0,
-            }
+          ? { ...m, stageId: nextStageId, stageTasksCompleted: 0, stageTasksTotal: 4, lastAction: `ارتقا به ${nextStage.shortTitle}` }
           : m
       )
     );
-
-    setDocuments((prev) => [
-      {
-        id: `d-${Date.now()}`,
-        mineId,
-        title: docTitle,
-        docType: 'مجوز رسمی',
-        letterNumber: `تأیید-${toFaDigits(Math.floor(100 + Math.random() * 899))}`,
-        date: '۱۴۰۵/۱۰/۰۵',
-        senderOrReceiver: 'تأیید داخلی مدیر',
-        uploadedBy: currentUser.name,
-        fileSize: '۲.۱ مگابایت',
-        status: 'معتبر',
-      },
-      ...prev,
-    ]);
-
-    // Check & execute matching Workflow Automation Rule (Requirement 22!)
-    const matchedRule = automationRules.find((r) => r.active && r.triggerStageId === prevStageId);
-    let autoNote = '';
-    if (matchedRule) {
-      const targetUser = team.find((u) => u.role === matchedRule.assignToRole) || team[2];
-      const mineProj = projects.find((p) => p.mineId === mineId) || projects[0];
-      const autoTask: TaskItem = {
-        id: `t-auto-${Date.now()}`,
-        mineId,
-        projectId: mineProj?.id || 'p-default',
-        title: `[خودکار] ${matchedRule.actionTaskTitle} (${mine.name})`,
-        description: `ایجادشده توسط قانون اتوماسیون: ${matchedRule.name}`,
-        assigneeId: targetUser.id,
-        status: 'شروع نشده',
-        priority: 'بالا',
-        startDate: '۱۴۰۵/۱۰/۰۵',
-        dueDate: '۱۴۰۵/۱۰/۲۰',
-        progress: 0,
-        workflowStep: 1,
-        ganttStartDay: 5,
-        ganttDuration: matchedRule.dueInDays,
-        subtasks: [],
-        comments: [],
-      };
-      setTasks((prev) => [autoTask, ...prev]);
-      setAutomationRules((prev) =>
-        prev.map((r) => (r.id === matchedRule.id ? { ...r, executionsCount: r.executionsCount + 1 } : r))
-      );
-      autoNote = ` | اتوماسیون اجرا شد: وظیفه «${matchedRule.actionTaskTitle}» به ${targetUser.name} ارجاع گردید.`;
-    }
-
-    setTimeline((prev) => [
-      {
-        id: `tl-${Date.now()}`,
-        mineId,
-        date: '۱۴۰۵/۱۰/۰۵',
-        time: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-        userName: currentUser.name,
-        type: 'stage',
-        title: `ارتقا مرحله به «${nextStage.title}»`,
-        detail: `مدرک «${docTitle}» ثبت و تأیید شد.${autoNote}`,
-      },
-      ...prev,
-    ]);
-
-    recordAction('ارتقا مرحله محدوده', `پرونده ${mine.name}`, `ورود به مرحله ${nextStage.title}${autoNote}`);
-    notify(`محدوده ${mine.name} به مرحله «${nextStage.shortTitle}» ارتقا یافت.${autoNote}`);
+    await mutateOrQueue(`/api/mines/${mineId}/advance-stage`, 'POST', { nextStageId, docTitle }, `ارتقا مرحله ${mine.name}`);
+    notify(`محدوده ${mine.name} به مرحله «${nextStage.shortTitle}» ارتقا یافت.`);
   };
 
-  const handleUpdateTaskStatus = (taskId: string, status: TaskStatus) => {
-    const task = tasks.find((t) => t.id === taskId);
+  const handleUpdateTaskStatus = async (taskId: string, status: TaskStatus) => {
+    const targetTask = tasks.find((t) => t.id === taskId);
     setTasks((prev) =>
       prev.map((t) =>
         t.id === taskId
-          ? {
-              ...t,
-              status,
-              progress: status === 'تکمیل شده' ? 100 : status === 'در انتظار تأیید' ? 90 : t.progress,
-              workflowStep: status === 'تکمیل شده' ? 5 : status === 'در انتظار تأیید' ? 4 : t.workflowStep,
-              isOverdue: status === 'تکمیل شده' ? false : t.isOverdue,
-            }
+          ? { ...t, status, progress: status === 'تکمیل شده' ? 100 : status === 'در انتظار تأیید' ? 90 : t.progress }
           : t
       )
     );
-    if (task) {
-      recordAction('تغییر وضعیت فعالیت', task.title, `وضعیت به «${status}» تغییر یافت.`);
-      notify(`وضعیت «${task.title}» به «${status}» تغییر یافت.`);
-    }
+    const ok = await mutateOrQueue(`/api/tasks/${taskId}/status`, 'PATCH', { status }, `تغییر وضعیت ${targetTask?.title || taskId}`);
+    if (ok) notify(`وضعیت فعالیت به «${status}» تغییر کرد.`);
   };
 
-  const handleToggleSubtask = (taskId: string, subtaskId: string) => {
+  const handleToggleSubtask = async (taskId: string, subtaskId: string) => {
     setTasks((prev) =>
       prev.map((t) => {
         if (t.id !== taskId) return t;
-        const nextSubs = t.subtasks.map((s) => (s.id === subtaskId ? { ...s, done: !s.done } : s));
-        const doneCount = nextSubs.filter((s) => s.done).length;
-        const pct = nextSubs.length > 0 ? Math.round((doneCount / nextSubs.length) * 100) : t.progress;
-        return { ...t, subtasks: nextSubs, progress: pct };
+        const subs = t.subtasks.map((s) => (s.id === subtaskId ? { ...s, done: !s.done } : s));
+        const doneCount = subs.filter((s) => s.done).length;
+        return { ...t, subtasks: subs, progress: Math.round((doneCount / Math.max(subs.length, 1)) * 100) };
       })
     );
+    await mutateOrQueue(`/api/tasks/${taskId}/subtasks/${subtaskId}/toggle`, 'POST', {}, 'تغییر زیرفعالیت');
   };
 
-  const handleApproveOrRejectTask = (taskId: string, approved: boolean, feedback: string) => {
-    const task = tasks.find((t) => t.id === taskId);
-    setTasks((prev) =>
-      prev.map((t) =>
-        t.id === taskId
-          ? {
-              ...t,
-              status: approved ? 'تکمیل شده' : 'در حال انجام',
-              progress: approved ? 100 : Math.min(t.progress, 70),
-              workflowStep: approved ? 5 : 2,
-              managerFeedback: feedback,
-              isOverdue: approved ? false : t.isOverdue,
-            }
-          : t
-      )
+  const handleApproveOrRejectTask = async (taskId: string, approved: boolean, feedback: string) => {
+    const ok = await mutateOrQueue(
+      `/api/tasks/${taskId}/review`,
+      'POST',
+      { approved, feedback },
+      approved ? 'تأیید نهایی فعالیت' : 'برگشت فعالیت'
     );
-    if (task) {
-      if (approved) {
-        setMines((prev) =>
-          prev.map((m) =>
-            m.id === task.mineId
-              ? { ...m, stageTasksCompleted: Math.min(m.stageTasksTotal, m.stageTasksCompleted + 1) }
-              : m
+    if (ok) {
+      if (!useBackend || isOffline) {
+        setTasks((prev) =>
+          prev.map((t) =>
+            t.id === taskId
+              ? { ...t, status: approved ? 'تکمیل شده' : 'در حال انجام', progress: approved ? 100 : 70, managerFeedback: feedback }
+              : t
           )
         );
       }
-      recordAction(
-        approved ? 'تأیید نهایی مدیر' : 'برگشت فعالیت با ذکر دلیل',
-        task.title,
-        feedback
-      );
-      notify(approved ? `فعالیت «${task.title}» تأیید نهایی شد.` : `فعالیت برای اصلاح به کارشناس برگشت خورد.`);
+      notify(approved ? 'فعالیت توسط مدیر تأیید نهایی شد.' : 'فعالیت با ذکر دلیل برگشت داده شد.');
     }
   };
 
-  const handleResolveManagerDecision = (mineId: string, directive: string) => {
+  const handleResolveManagerDecision = async (mineId: string, directive: string) => {
     const mine = mines.find((m) => m.id === mineId);
-    setMines((prev) =>
-      prev.map((m) =>
-        m.id === mineId
-          ? {
-              ...m,
-              needsManagerDecision: false,
-              status: 'در حال انجام',
-              lastAction: `صدور دستور مدیریت: ${directive}`,
-              lastActionDate: '۱۴۰۵/۱۰/۰۵',
-              lastUpdatedDate: '۱۴۰۵/۱۰/۰۵',
-              daysSinceLastUpdate: 0,
-              managerDecisionRequest: undefined,
-            }
-          : m
-      )
-    );
-    setTimeline((prev) => [
-      {
-        id: `tl-${Date.now()}`,
-        mineId,
-        date: '۱۴۰۵/۱۰/۰۵',
-        time: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-        userName: currentUser.name,
-        type: 'decision',
-        title: 'صدور دستور و تصمیم مدیریت',
-        detail: directive,
-      },
-      ...prev,
-    ]);
-    recordAction('صدور دستور مدیریت', `پرونده ${mine?.name || mineId}`, directive);
-    notify(`دستور مدیریت برای پرونده ${mine?.name} ثبت و ابلاغ شد.`);
+    const ok = await mutateOrQueue(`/api/mines/${mineId}/decision`, 'POST', { directive }, `تصمیم مدیریت — ${mine?.name || mineId}`);
+    if (ok) {
+      if (!useBackend || isOffline) {
+        setMines((prev) =>
+          prev.map((m) => (m.id === mineId ? { ...m, needsManagerDecision: false, status: 'در حال انجام', managerDecisionRequest: undefined } : m))
+        );
+      }
+      notify(`تصمیم مدیریت برای محدوده ${mine?.name || ''} ثبت شد.`);
+    }
   };
 
-  const handleAddTask = (mineId: string, projectId: string, title: string, assigneeId: string, dueDate: string) => {
-    const newTask: TaskItem = {
-      id: `t-${Date.now()}`,
-      mineId,
-      projectId,
-      title,
-      description: 'ارجاع‌شده از طریق سامانه ZarMine',
-      assigneeId,
-      status: 'شروع نشده',
-      priority: 'بالا',
-      startDate: '۱۴۰۵/۱۰/۰۵',
-      dueDate,
-      progress: 0,
-      workflowStep: 1,
-      ganttStartDay: 5,
-      ganttDuration: 10,
-      subtasks: [],
-      comments: [],
-    };
-    setTasks((prev) => [newTask, ...prev]);
-    recordAction('ارجاع وظیفه جدید', title, `مسئول: ${team.find((u) => u.id === assigneeId)?.name} — موعد: ${dueDate}`);
-    notify(`وظیفه «${title}» ثبت و به کارتابل مسئول ارجاع شد.`);
+  const handleAddTask = async (mineId: string, projectId: string, title: string, assigneeId: string, dueDate: string) => {
+    const ok = await mutateOrQueue('/api/tasks', 'POST', { mineId, projectId, title, assigneeId, dueDate }, `ارجاع وظیفه: ${title}`);
+    if (ok) {
+      if (!useBackend || isOffline) {
+        setTasks((prev) => [
+          {
+            id: `t-${Date.now()}`,
+            mineId,
+            projectId,
+            title,
+            description: 'ثبت‌شده در سامانه',
+            assigneeId,
+            status: 'شروع نشده',
+            priority: 'بالا',
+            startDate: '۱۴۰۵/۱۰/۰۵',
+            dueDate,
+            progress: 0,
+            workflowStep: 1,
+            ganttStartDay: 5,
+            ganttDuration: 10,
+            subtasks: [],
+            comments: [],
+          },
+          ...prev,
+        ]);
+      }
+      notify(`فعالیت «${title}» ثبت و ارجاع شد.`);
+    }
   };
 
-  const handleAddDocument = (doc: Omit<DocumentItem, 'id'>) => {
+  const handleAddDocument = async (doc: Omit<DocumentItem, 'id'>, file?: File | null) => {
+    if (useBackend && !isOffline) {
+      try {
+        const fd = new FormData();
+        fd.append('mineId', doc.mineId);
+        fd.append('title', doc.title);
+        fd.append('docType', doc.docType);
+        fd.append('letterNumber', doc.letterNumber);
+        fd.append('senderOrReceiver', doc.senderOrReceiver);
+        if (file) fd.append('file', file);
+        await apiRequest('/api/documents', { method: 'POST', body: fd, isFormData: true });
+        await loadBootstrap();
+        notify(`سند «${doc.title}» با موفقیت روی سرور آپلود و ذخیره شد.`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'خطا در آپلود سند');
+      }
+      return;
+    }
     setDocuments((prev) => [{ ...doc, id: `d-${Date.now()}` }, ...prev]);
-    recordAction('ثبت سند / مکاتبه', doc.title, `شماره ثبت: ${doc.letterNumber}`);
-    notify(`سند «${doc.title}» در پرونده ثبت شد.`);
+    notify(`سند «${doc.title}» ثبت شد.`);
   };
 
-  const handleAddExpense = (exp: Omit<ExpenseItem, 'id'>) => {
-    setExpenses((prev) => [{ ...exp, id: `e-${Date.now()}` }, ...prev]);
-    setMines((prev) =>
-      prev.map((m) =>
-        m.id === exp.mineId
-          ? { ...m, budgetSpentMillion: m.budgetSpentMillion + exp.amountMillionToman }
-          : m
-      )
+  const handleAddExpense = async (exp: Omit<ExpenseItem, 'id'>) => {
+    const ok = await mutateOrQueue(
+      '/api/expenses',
+      'POST',
+      {
+        mineId: exp.mineId,
+        title: exp.title,
+        category: exp.category,
+        amountMillionToman: exp.amountMillionToman,
+      },
+      `ثبت هزینه: ${exp.title}`
     );
-    recordAction('ثبت هزینه مالی', exp.title, `مبلغ: ${toFaDigits(exp.amountMillionToman)} میلیون تومان`);
-    notify(`هزینه «${exp.title}» ثبت و در بودجه محدوده لحاظ شد.`);
+    if (ok) {
+      if (!useBackend || isOffline) {
+        setExpenses((prev) => [{ ...exp, id: `e-${Date.now()}` }, ...prev]);
+      }
+      notify(`هزینه «${exp.title}» ثبت شد.`);
+    }
   };
 
-  const handleAddComment = (
+  const handleAddComment = async (
     mineId: string,
     text: string,
-    attachmentType?: 'image' | 'file' | 'audio' | 'video',
-    attachmentName?: string
+    _attachmentType?: 'image' | 'file' | 'audio' | 'video',
+    _attachmentName?: string,
+    file?: File | null
   ) => {
-    const typeLabel =
-      attachmentType === 'audio'
-        ? 'گزارش صوتی'
-        : attachmentType === 'image'
-        ? 'تصویر'
-        : attachmentType === 'video'
-        ? 'ویدئو'
-        : 'فایل';
+    if (useBackend && !isOffline) {
+      try {
+        const fd = new FormData();
+        fd.append('text', text);
+        if (file) fd.append('file', file);
+        await apiRequest(`/api/mines/${mineId}/timeline`, { method: 'POST', body: fd, isFormData: true });
+        await loadBootstrap();
+        notify('گزارش و پیوست در خط زمانی سرور ثبت شد.');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'خطا در ثبت گزارش');
+      }
+      return;
+    }
     setTimeline((prev) => [
       {
         id: `tl-${Date.now()}`,
@@ -434,227 +478,218 @@ export function App() {
         time: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
         userName: currentUser.name,
         type: 'comment',
-        title: attachmentName ? `گزارش با پیوست ${typeLabel} (${attachmentName})` : 'گزارش / پیام جدید کارشناس',
+        title: 'گزارش کارشناس',
         detail: text,
       },
       ...prev,
     ]);
-    recordAction('ثبت پیام / گزارش', mines.find((m) => m.id === mineId)?.name || mineId, text);
-    notify('گزارش در خط زمانی پرونده ثبت شد.');
+    notify('گزارش در خط زمانی ثبت شد.');
   };
 
-  const handleToggleResolution = (meetingId: string, resolutionId: string) => {
+  const handleToggleResolution = async (meetingId: string, resId: string) => {
     setMeetings((prev) =>
-      prev.map((mt) =>
-        mt.id === meetingId
-          ? {
-              ...mt,
-              resolutions: mt.resolutions.map((r) => (r.id === resolutionId ? { ...r, done: !r.done } : r)),
-            }
-          : mt
+      prev.map((m) =>
+        m.id === meetingId
+          ? { ...m, resolutions: m.resolutions.map((r) => (r.id === resId ? { ...r, done: !r.done } : r)) }
+          : m
       )
     );
+    await mutateOrQueue(`/api/meetings/${meetingId}/resolutions/${resId}/toggle`, 'POST', {}, 'تغییر وضعیت مصوبه');
   };
 
-  const handleAddMeeting = (title: string, summary: string, resolutionText: string, assigneeId: string) => {
-    const newMt: MeetingItem = {
-      id: `mt-${Date.now()}`,
-      title,
-      date: '۱۴۰۵/۱۰/۰۵',
-      time: '۱۱:۰۰ تا ۱۲:۰۰',
-      location: 'دفتر مرکزی شرکت زر مس',
-      attendeeIds: [currentUser.id, assigneeId],
-      mineIds: [mines[0].id],
-      summary,
-      resolutions: resolutionText
-        ? [
-            {
-              id: `res-${Date.now()}`,
-              text: resolutionText,
-              assigneeId,
-              dueDate: '۱۴۰۵/۱۰/۱۲',
-              done: false,
-            },
-          ]
-        : [],
-    };
-    setMeetings((prev) => [newMt, ...prev]);
-    recordAction('ثبت صورت‌جلسه', title, resolutionText || summary);
-    notify(`صورت‌جلسه «${title}» ثبت شد.`);
+  const handleAddMeeting = async (title: string, summary: string, resolutionText: string, assigneeId: string) => {
+    const ok = await mutateOrQueue('/api/meetings', 'POST', { title, summary, resolutionText, assigneeId }, `ثبت جلسه: ${title}`);
+    if (ok) notify(`صورت‌جلسه «${title}» ذخیره شد.`);
   };
 
-  const handleCreateNewMine = (e: React.FormEvent) => {
+  const handleCreateNewMine = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!nmName.trim()) return;
-    const newId = `m-${Date.now()}`;
-    const lat = 31 + Math.random() * 5;
-    const lng = 51 + Math.random() * 7;
-    const created: MineFile = {
-      id: newId,
-      name: nmName.trim(),
-      cadastreCode: nmCadastre.trim() || 'KD-NEW-1405',
-      province: nmProvince,
-      city: 'مرکزی',
-      mineral: nmMineral,
-      ownershipType: nmOwnership,
-      stageId: stages[0].id,
-      status: 'در حال انجام',
-      managerId: currentUser.id,
-      reserveEstimate: 'در دست برآورد اولیه',
-      grade: 'نیازمند نمونه‌برداری',
-      areaKm2: 12.5,
-      internalFollowUpDate: '۱۴۰۵/۱۰/۱۵',
-      lastUpdatedDate: '۱۴۰۵/۱۰/۰۵',
-      daysSinceLastUpdate: 0,
-      isDelayed: false,
-      needsManagerDecision: false,
-      lastAction: 'تشکیل پرونده الکترونیکی اولیه در سامانه ZarMine',
-      lastActionDate: '۱۴۰۵/۱۰/۰۵',
-      nextAction: 'برنامه‌ریزی بازدید صحرایی و تکمیل مدارک کاداستر',
-      nextActionOwnerId: team[2].id,
-      nextActionDueDate: '۱۴۰۵/۱۰/۱۵',
-      completedActionsSummary: ['تشکیل پرونده الکترونیکی و ثبت کد کاداستر'],
-      remainingActionsSummary: ['بازدید میدانی و نمونه‌برداری اولیه', 'ثبت درخواست رسمی'],
-      obstacles: 'بدون مانع',
-      delayReason: 'مطابق برنامه',
-      budgetAllocatedMillion: 3000,
-      budgetSpentMillion: 0,
-      stageTasksCompleted: 1,
-      stageTasksTotal: 4,
-      coordinates: [lat, lng],
-      polygon: [
-        [lat + 0.04, lng - 0.05],
-        [lat + 0.04, lng + 0.05],
-        [lat - 0.04, lng + 0.05],
-        [lat - 0.04, lng - 0.05],
-      ],
-    };
-    setMines((prev) => [created, ...prev]);
-    setProjects((prev) => [
+    const ok = await mutateOrQueue(
+      '/api/mines',
+      'POST',
       {
-        id: `p-${Date.now()}`,
-        mineId: newId,
-        title: `پیگیری مراحل اخذ مجوز ${created.name}`,
-        category: 'مجوز و قانونی',
-        managerId: team[2].id,
-        dueDate: '۱۴۰۵/۱۱/۰۱',
-        status: 'در حال انجام',
-        affectsLicenseStage: true,
+        name: nmName.trim(),
+        cadastreCode: nmCadastre.trim() || 'KD-NEW-1405',
+        province: nmProvince.trim() || 'کرمان',
+        mineral: nmMineral.trim() || 'مس',
+        ownershipType: nmOwnership,
       },
-      ...prev,
-    ]);
-    recordAction('تشکیل پرونده محدوده جدید', created.name, `استان ${created.province} — ${created.mineral}`);
-    notify(`پرونده محدوده «${created.name}» ایجاد و روی نقشه GIS ثبت شد.`);
-    setNmName('');
-    setShowNewMineModal(false);
-    handleOpenMine(newId);
+      `تشکیل پرونده ${nmName.trim()}`
+    );
+    if (ok) {
+      setShowNewMineModal(false);
+      setNmName('');
+      notify(`پرونده محدوده «${nmName.trim()}» در دیتابیس ثبت شد.`);
+    }
   };
 
-  const decisionBadgeCount = mines.filter((m) => m.needsManagerDecision).length;
-  const myCartableCount = tasks.filter((t) => t.assigneeId === currentUser.id && t.status !== 'تکمیل شده').length;
+  const handleUploadGisFile = async (file: File, name: string, utmZone: number) => {
+    if (!useBackend) {
+      notify('بارگذاری فایل GIS نیازمند اتصال به بک‌اند است.');
+      return;
+    }
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('name', name);
+      fd.append('utmZone', String(utmZone));
+      const layer = await apiRequest<GisLayerItem>('/api/gis/upload', { method: 'POST', body: fd, isFormData: true });
+      setGisLayers((prev) => [layer, ...prev]);
+      notify(`لایه GIS «${layer.name}» (${layer.fileFormat}) با ${toFaDigits(layer.featureCount)} عارضه روی نقشه اضافه شد.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'خطا در پردازش فایل GIS');
+    }
+  };
 
-  const navItems: { id: ActiveTab; label: string; icon: React.ElementType; badge?: number }[] = [
-    { id: 'dashboard', label: 'داشبورد مدیریتی', icon: LayoutDashboard },
-    { id: 'mines', label: 'پرونده محدوده‌ها', icon: Mountain, badge: mines.length },
-    { id: 'gis', label: 'نقشه GIS معادن', icon: MapPin },
-    { id: 'projects', label: 'پروژه‌ها (کانبان / گانت)', icon: FolderKanban },
-    { id: 'cartable', label: 'کارتابل شخصی', icon: Inbox, badge: myCartableCount },
-    { id: 'decisions', label: 'نیازمند تصمیم مدیر', icon: Gavel, badge: decisionBadgeCount },
-    { id: 'meetings', label: 'جلسات و مکاتبات', icon: BookOpen },
-    { id: 'reports', label: 'گزارش‌ها و بودجه', icon: BarChart3 },
-    { id: 'ai', label: 'دستیار هوشمند AI', icon: Sparkles },
-    { id: 'settings', label: 'سازمان، اتوماسیون و امنیت', icon: Settings },
-  ];
+  const handleCreateUser = async (payload: {
+    username: string;
+    password: string;
+    name: string;
+    role: UserRole;
+    department: string;
+    phone: string;
+  }) => {
+    const ok = await mutateOrQueue('/api/users', 'POST', payload, `ایجاد کاربر ${payload.name}`);
+    if (ok) notify(`کاربر «${payload.name}» با رمزنگاری امن ایجاد شد.`);
+  };
+
+  const handleDispatchAlerts = async () => {
+    if (!useBackend) return;
+    try {
+      const res = await apiRequest<{ logs: NotificationLogItem[] }>('/api/alerts/dispatch', {
+        method: 'POST',
+        body: {},
+      });
+      await loadBootstrap();
+      notify(`${toFaDigits(res.logs.length)} اعلان هوشمند به کانال‌های فعال ارسال و ثبت شد.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'خطا در ارسال هشدارها');
+    }
+  };
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-[#0D2229] flex items-center justify-center text-white text-sm" dir="rtl">
+        در حال بارگذاری سامانه ZarMine...
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <LoginView
+        backendAvailable={backendAvailable}
+        onLoginSuccess={handleLoginSuccess}
+        onEnterDemoMode={() => {
+          setUseBackend(false);
+          setIsAuthenticated(true);
+        }}
+      />
+    );
+  }
 
   const selectedMine = mines.find((m) => m.id === selectedMineId) || mines[0];
+  const pendingDecisionsCount =
+    mines.filter((m) => m.needsManagerDecision).length + tasks.filter((t) => t.status === 'در انتظار تأیید').length;
+  const myOpenTasksCount = tasks.filter((t) => t.assigneeId === currentUser.id && t.status !== 'تکمیل شده').length;
+
+  const navItems: { id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }[] = [
+    { id: 'dashboard', label: 'داشبورد مدیریتی', icon: LayoutDashboard },
+    { id: 'mines', label: 'پرونده محدوده‌ها', icon: Mountain, badge: mines.length },
+    { id: 'gis', label: 'نقشه GIS محدوده‌ها', icon: MapPin },
+    { id: 'projects', label: 'پروژه‌ها، کانبان و گانت', icon: FolderKanban },
+    { id: 'cartable', label: 'کارتابل شخصی', icon: Inbox, badge: myOpenTasksCount },
+    { id: 'decisions', label: 'نیازمند تصمیم مدیریت', icon: Gavel, badge: pendingDecisionsCount },
+    { id: 'meetings', label: 'جلسات و مکاتبات', icon: BookOpen },
+    { id: 'reports', label: 'گزارش‌ها و مالی', icon: BarChart3 },
+    { id: 'ai', label: 'دستیار هوشمند AI', icon: Sparkles },
+    { id: 'settings', label: 'سازمان، هشدار و امنیت', icon: Settings, badge: alerts.length || undefined },
+  ];
 
   return (
-    <div className="min-h-screen flex bg-[#F4F7F6] text-slate-800">
-      {/* Mobile Overlay */}
+    <div className="min-h-screen flex bg-[#F4F6F8] text-slate-800" dir="rtl">
       {mobileMenuOpen && (
-        <div
-          onClick={() => setMobileMenuOpen(false)}
-          className="fixed inset-0 bg-slate-900/50 z-40 lg:hidden"
-        />
+        <div className="fixed inset-0 bg-slate-900/50 z-40 lg:hidden" onClick={() => setMobileMenuOpen(false)} />
       )}
 
-      {/* Sidebar */}
+      {/* Right Sidebar */}
       <aside
-        className={`fixed lg:sticky top-0 right-0 z-50 h-screen w-64 bg-[#12333D] text-white flex flex-col transition-transform duration-200 ${
+        className={`fixed lg:sticky top-0 right-0 h-screen w-64 bg-[#0D2229] text-white flex flex-col justify-between z-50 transition-transform duration-200 ${
           mobileMenuOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
         }`}
       >
-        <div className="p-5 border-b border-white/10 flex items-center justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-xl bg-[#C97A3D] flex items-center justify-center font-extrabold text-sm shadow-sm">
-                ZM
+        <div className="overflow-y-auto">
+          <div className="p-4 border-b border-white/10 flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#C97A3D] to-[#1D7A6E] flex items-center justify-center font-black text-base shadow">
+                ز
               </div>
               <div>
-                <div className="font-extrabold text-base tracking-tight">ZarMine</div>
+                <div className="font-extrabold text-sm tracking-tight">ZarMine</div>
                 <div className="text-[10px] text-emerald-300">زر مس کانسار کیمیا</div>
               </div>
             </div>
+            <button onClick={() => setMobileMenuOpen(false)} className="lg:hidden text-slate-300 p-1">
+              <X className="w-5 h-5" />
+            </button>
           </div>
-          <button onClick={() => setMobileMenuOpen(false)} className="lg:hidden text-slate-300">
-            <X className="w-5 h-5" />
-          </button>
+
+          <nav className="p-3 space-y-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    if (item.id === 'mines' && !selectedMineId && mines[0]) {
+                      setSelectedMineId(mines[0].id);
+                    }
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition cursor-pointer ${
+                    active ? 'bg-[#1D7A6E] text-white shadow-xs' : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    {item.label}
+                  </span>
+                  {item.badge !== undefined && item.badge > 0 && (
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        item.id === 'decisions'
+                          ? 'bg-amber-400 text-slate-900'
+                          : active
+                            ? 'bg-white/20 text-white'
+                            : 'bg-white/10 text-slate-200'
+                      }`}
+                    >
+                      {toFaDigits(item.badge)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => {
-                  setActiveTab(item.id);
-                  setMobileMenuOpen(false);
-                }}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition cursor-pointer ${
-                  active
-                    ? 'bg-[#1D7A6E] text-white shadow-xs font-bold'
-                    : 'text-slate-200 hover:bg-white/10'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="w-4 h-4 shrink-0" />
-                  {item.label}
-                </span>
-                {item.badge !== undefined && item.badge > 0 && (
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                      item.id === 'decisions'
-                        ? 'bg-amber-400 text-slate-900'
-                        : active
-                        ? 'bg-white/20 text-white'
-                        : 'bg-white/10 text-slate-200'
-                    }`}
-                  >
-                    {toFaDigits(item.badge)}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="p-4 border-t border-white/10 text-[11px] text-slate-300 space-y-1">
-          <div className="font-semibold text-white">نسخه نمایشی تعاملی (Prototype)</div>
-          <div>الگوبرداری از Landfolio • PX4 • LandTracker</div>
+        <div className="p-3.5 border-t border-white/10 bg-black/20 text-[11px] space-y-1">
+          <div className="flex items-center justify-between text-slate-300">
+            <span>اتصال سرور:</span>
+            <span className="font-semibold text-emerald-300">{useBackend ? 'بک‌اند واقعی (JWT)' : 'حالت نمایشی'}</span>
+          </div>
+          <div className="text-slate-400">فاز ۲، ۳ و ۴ فعال و یکپارچه</div>
         </div>
       </aside>
 
-      {/* Main Content Wrapper */}
+      {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Header */}
         <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200/80 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <button
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-lg bg-slate-100 text-slate-700"
-            >
+            <button onClick={() => setMobileMenuOpen(true)} className="lg:hidden p-2 rounded-lg bg-slate-100 text-slate-700">
               <Menu className="w-5 h-5" />
             </button>
             <div className="text-xs">
@@ -664,7 +699,6 @@ export function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {/* Offline Mode & Sync Toggle (Requirement 26) */}
             <button
               onClick={handleToggleOffline}
               className={`inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border transition cursor-pointer ${
@@ -672,46 +706,53 @@ export function App() {
                   ? 'bg-orange-50 text-orange-800 border-orange-300'
                   : 'bg-emerald-50 text-emerald-800 border-emerald-200'
               }`}
-              title="تست حالت آفلاین و صف همگام‌سازی خودکار"
+              title="حالت آفلاین واقعی (IndexedDB) و همگام‌سازی خودکار"
             >
               {isOffline ? <WifiOff className="w-3.5 h-3.5" /> : <Wifi className="w-3.5 h-3.5" />}
               {isOffline ? (
-                <span>آفلاین (صف همگام‌سازی: {toFaDigits(offlineQueue.length)})</span>
+                <span>آفلاین (IndexedDB: {toFaDigits(offlineQueue.length)})</span>
               ) : (
                 <span>آنلاین • همگام</span>
               )}
               {isOffline && <RefreshCw className="w-3 h-3 mr-0.5" />}
             </button>
 
-            {/* Role Switcher (Requirement 6: RBAC live test) */}
-            <div className="flex items-center gap-1.5 bg-slate-100 px-2.5 py-1.5 rounded-xl text-xs">
+            <div className="flex items-center gap-1.5 bg-slate-100 px-3 py-1.5 rounded-xl text-xs">
               <UserCheck className="w-3.5 h-3.5 text-[#1D7A6E]" />
-              <span className="text-slate-500 hidden sm:inline">نقش فعال:</span>
-              <select
-                value={currentUserId}
-                onChange={(e) => {
-                  setCurrentUserId(e.target.value);
-                  const u = team.find((x) => x.id === e.target.value);
-                  if (u) notify(`نمای سامانه به کاربر «${u.name} (${u.role})» تغییر کرد.`);
-                }}
-                className="bg-transparent font-bold text-[#12333D] focus:outline-none cursor-pointer"
-              >
-                {team.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name} ({u.role})
-                  </option>
-                ))}
-              </select>
+              {useBackend ? (
+                <span className="font-bold text-[#12333D]">
+                  {currentUser.name} ({currentUser.role})
+                </span>
+              ) : (
+                <select
+                  value={currentUserId}
+                  onChange={(e) => setCurrentUserId(e.target.value)}
+                  className="bg-transparent font-bold text-[#12333D] focus:outline-none cursor-pointer"
+                >
+                  {team.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} ({u.role})
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
+
+            <button
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 px-3 py-1.5 rounded-xl cursor-pointer"
+              title="خروج از حساب کاربری"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              خروج
+            </button>
           </div>
         </header>
 
-        {/* Offline Banner */}
         {isOffline && (
           <div className="bg-orange-600 text-white text-xs px-4 py-2 flex items-center justify-between">
             <span>
-              شما در حالت آفلاین هستید. تمامی گزارش‌ها و تغییرات شما به‌صورت امن روی دستگاه ذخیره می‌شوند و پس از
-              اتصال مجدد همگام‌سازی خواهند شد.
+              حالت آفلاین صحرایی (IndexedDB) فعال است؛ تغییرات شما روی دستگاه ذخیره و پس از اتصال به سرور ارسال می‌شوند.
             </span>
             <button
               onClick={handleToggleOffline}
@@ -722,7 +763,6 @@ export function App() {
           </div>
         )}
 
-        {/* Main Workspace */}
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
           {activeTab === 'dashboard' && (
             <DashboardView
@@ -765,7 +805,14 @@ export function App() {
           )}
 
           {activeTab === 'gis' && (
-            <GISMapView mines={mines} stages={stages} team={team} onSelectMine={handleOpenMine} />
+            <GISMapView
+              mines={mines}
+              stages={stages}
+              team={team}
+              gisLayers={gisLayers}
+              onSelectMine={handleOpenMine}
+              onUploadGisFile={handleUploadGisFile}
+            />
           )}
 
           {activeTab === 'projects' && (
@@ -807,13 +854,7 @@ export function App() {
           )}
 
           {activeTab === 'reports' && (
-            <ReportsAndFinanceView
-              mines={mines}
-              tasks={tasks}
-              expenses={expenses}
-              stages={stages}
-              team={team}
-            />
+            <ReportsAndFinanceView mines={mines} tasks={tasks} expenses={expenses} stages={stages} team={team} />
           )}
 
           {activeTab === 'ai' && (
@@ -822,6 +863,7 @@ export function App() {
               tasks={tasks}
               stages={stages}
               team={team}
+              useBackend={useBackend}
               onSelectMine={handleOpenMine}
             />
           )}
@@ -829,27 +871,23 @@ export function App() {
           {activeTab === 'settings' && (
             <OrgAndSettingsView
               team={team}
+              currentUser={currentUser}
               stages={stages}
               automationRules={automationRules}
               auditLogs={auditLogs}
-              onToggleAutomation={(id) =>
-                setAutomationRules((prev) => prev.map((r) => (r.id === id ? { ...r, active: !r.active } : r)))
-              }
-              onAddStage={(title, shortTitle, requiredDoc) => {
-                setStages((prev) => [
-                  ...prev,
-                  {
-                    id: `stage-${Date.now()}`,
-                    order: prev.length + 1,
-                    title,
-                    shortTitle,
-                    description: 'مرحله سفارشی اضافه‌شده توسط مدیریت',
-                    color: '#12333D',
-                    requiredDoc,
-                  },
-                ]);
-                notify(`مرحله جدید «${title}» به چرخه معدنی اضافه شد.`);
+              alerts={alerts}
+              notificationLogs={notificationLogs}
+              useBackend={useBackend}
+              onToggleAutomation={async (id) => {
+                setAutomationRules((prev) => prev.map((r) => (r.id === id ? { ...r, active: !r.active } : r)));
+                await mutateOrQueue(`/api/automation/${id}/toggle`, 'POST', {}, 'تغییر وضعیت قانون اتوماسیون');
               }}
+              onAddStage={async (title, shortTitle, requiredDoc) => {
+                const ok = await mutateOrQueue('/api/stages', 'POST', { title, shortTitle, requiredDoc }, `افزودن مرحله ${title}`);
+                if (ok) notify(`مرحله جدید «${title}» اضافه شد.`);
+              }}
+              onCreateUser={handleCreateUser}
+              onDispatchAlerts={handleDispatchAlerts}
               onDownloadBackup={() => {
                 downloadJsonBackup({ mines, projects, tasks, documents, expenses, meetings, auditLogs });
                 notify('فایل پشتیبان کامل JSON با موفقیت دانلود شد.');
@@ -917,25 +955,17 @@ export function App() {
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowNewMineModal(false)}
-                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 cursor-pointer"
-              >
+              <button type="button" onClick={() => setShowNewMineModal(false)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 cursor-pointer">
                 انصراف
               </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-xl bg-[#1D7A6E] text-white font-semibold cursor-pointer"
-              >
-                تشکیل پرونده و ثبت روی نقشه
+              <button type="submit" className="px-4 py-2 rounded-xl bg-[#1D7A6E] text-white font-semibold cursor-pointer">
+                تشکیل پرونده و ثبت در دیتابیس
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Toast Notification */}
       {toast && (
         <div className="fixed bottom-5 left-5 z-50 bg-[#12333D] text-white text-xs font-medium px-4 py-3 rounded-xl shadow-lg border border-emerald-500/40 max-w-md">
           {toast}

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
-import { ArrowUpLeft, Layers, MapPin, Mountain } from 'lucide-react';
-import type { MineFile, OwnershipType, StageDefinition, TeamMember } from '../types/zarmine';
+import { ArrowUpLeft, Layers, MapPin, Mountain, Upload } from 'lucide-react';
+import type { GisLayerItem, MineFile, OwnershipType, StageDefinition, TeamMember } from '../types/zarmine';
 import { toFaDigits } from '../utils/exportUtils';
 import { OwnershipBadge, StatusBadge } from './StatusBadge';
 
@@ -9,7 +9,9 @@ interface GISMapViewProps {
   mines: MineFile[];
   stages: StageDefinition[];
   team: TeamMember[];
+  gisLayers?: GisLayerItem[];
   onSelectMine: (mineId: string) => void;
+  onUploadGisFile?: (file: File, name: string, utmZone: number) => Promise<void>;
 }
 
 const TILE_LAYERS = {
@@ -31,14 +33,21 @@ const TILE_LAYERS = {
 };
 
 function getMineMapColor(mine: MineFile): string {
-  if (mine.isDelayed || mine.status === 'دارای مانع') return '#e11d48'; // rose
-  if (mine.needsManagerDecision || mine.status === 'نیازمند تصمیم مدیریت') return '#d97706'; // amber
-  if (mine.ownershipType === 'دارای مجوز / تحت مالکیت') return '#059669'; // emerald
-  if (mine.ownershipType === 'مزایده‌ای') return '#7c3aed'; // purple
-  return '#0284c7'; // sky
+  if (mine.isDelayed || mine.status === 'دارای مانع') return '#e11d48';
+  if (mine.needsManagerDecision || mine.status === 'نیازمند تصمیم مدیریت') return '#d97706';
+  if (mine.ownershipType === 'دارای مجوز / تحت مالکیت') return '#059669';
+  if (mine.ownershipType === 'مزایده‌ای') return '#7c3aed';
+  return '#0284c7';
 }
 
-export const GISMapView: React.FC<GISMapViewProps> = ({ mines, stages, team, onSelectMine }) => {
+export const GISMapView: React.FC<GISMapViewProps> = ({
+  mines,
+  stages,
+  team,
+  gisLayers = [],
+  onSelectMine,
+  onUploadGisFile,
+}) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
@@ -47,6 +56,10 @@ export const GISMapView: React.FC<GISMapViewProps> = ({ mines, stages, team, onS
   const [baseLayer, setBaseLayer] = useState<'osm' | 'topo' | 'sat'>('osm');
   const [ownershipFilter, setOwnershipFilter] = useState<'همه' | OwnershipType>('همه');
   const [focusedMineId, setFocusedMineId] = useState<string | null>(mines[0]?.id || null);
+  const [gisName, setGisName] = useState('');
+  const [utmZone, setUtmZone] = useState(39);
+  const [gisFile, setGisFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
 
   const getStage = (id: string) => stages.find((s) => s.id === id);
   const getUser = (id: string) => team.find((u) => u.id === id);
@@ -56,7 +69,6 @@ export const GISMapView: React.FC<GISMapViewProps> = ({ mines, stages, team, onS
     [mines, ownershipFilter]
   );
 
-  // Initialize Leaflet Map
   useEffect(() => {
     if (!mapContainerRef.current || mapInstanceRef.current) return;
 
@@ -80,7 +92,6 @@ export const GISMapView: React.FC<GISMapViewProps> = ({ mines, stages, team, onS
     };
   }, []);
 
-  // Switch tile layer
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
@@ -94,7 +105,6 @@ export const GISMapView: React.FC<GISMapViewProps> = ({ mines, stages, team, onS
     }).addTo(map);
   }, [baseLayer]);
 
-  // Draw polygons & markers
   useEffect(() => {
     const layer = shapesLayerRef.current;
     const map = mapInstanceRef.current;
@@ -142,11 +152,57 @@ export const GISMapView: React.FC<GISMapViewProps> = ({ mines, stages, team, onS
       poly.addTo(layer);
       marker.addTo(layer);
     });
-  }, [filteredMines, stages, team]);
+
+    // Render uploaded real GIS layers (KML / GeoJSON / UTM / Shapefile)
+    gisLayers.forEach((gl) => {
+      try {
+        const gj = L.geoJSON(gl.geojson as unknown as GeoJSON.GeoJsonObject, {
+          style: {
+            color: '#0891b2',
+            fillColor: '#06b6d4',
+            fillOpacity: 0.28,
+            weight: 3,
+            dashArray: '5,5',
+          },
+          pointToLayer: (_feature, latlng) =>
+            L.circleMarker(latlng, {
+              radius: 7,
+              color: '#ffffff',
+              weight: 2,
+              fillColor: '#0891b2',
+              fillOpacity: 0.95,
+            }),
+          onEachFeature: (feature, fLayer) => {
+            const props = (feature.properties || {}) as Record<string, unknown>;
+            const title = String(props.name || gl.name);
+            fLayer.bindPopup(
+              `<div style="min-width:170px;line-height:1.6;"><div style="font-weight:800;color:#0891b2;">${title}</div><div style="font-size:11px;">لایه: ${gl.name} (${gl.fileFormat})</div><div style="font-size:11px;">بارگذاری توسط: ${gl.uploadedBy}</div></div>`
+            );
+          },
+        });
+        gj.addTo(layer);
+      } catch {
+        // ignore invalid geojson feature
+      }
+    });
+  }, [filteredMines, stages, team, gisLayers]);
 
   const handleFocusMine = (mine: MineFile) => {
     setFocusedMineId(mine.id);
     mapInstanceRef.current?.flyTo(mine.coordinates, 9, { duration: 0.8 });
+  };
+
+  const handleGisSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!gisFile || !onUploadGisFile) return;
+    setUploading(true);
+    try {
+      await onUploadGisFile(gisFile, gisName.trim() || gisFile.name, utmZone);
+      setGisFile(null);
+      setGisName('');
+    } finally {
+      setUploading(false);
+    }
   };
 
   const focusedMine = mines.find((m) => m.id === focusedMineId);
@@ -160,7 +216,7 @@ export const GISMapView: React.FC<GISMapViewProps> = ({ mines, stages, team, onS
             نقشه GIS محدوده‌های معدنی زر مس
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            پایش مکانی پهنه‌های دارای مجوز، مورد تقاضا، مزایده‌ای و دارای معارض با رنگ‌بندی وضعیت (الگوبرداری از LandTracker)
+            پایش مکانی پهنه‌های دارای مجوز و بارگذاری مستقیم فایل‌های واقعی KML، GeoJSON، UTM (CSV) و Shapefile (ZIP)
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -192,6 +248,50 @@ export const GISMapView: React.FC<GISMapViewProps> = ({ mines, stages, team, onS
         </div>
       </div>
 
+      {/* Real GIS File Upload Bar (Phase 4) */}
+      {onUploadGisFile && (
+        <form
+          onSubmit={handleGisSubmit}
+          className="bg-white rounded-2xl border border-cyan-200/80 p-3.5 flex flex-col lg:flex-row lg:items-center gap-2.5 text-xs shadow-xs"
+        >
+          <div className="flex items-center gap-1.5 font-bold text-cyan-800 shrink-0">
+            <Upload className="w-4 h-4" />
+            بارگذاری لایه GIS واقعی:
+          </div>
+          <input
+            type="text"
+            value={gisName}
+            onChange={(e) => setGisName(e.target.value)}
+            placeholder="نام لایه (مثلاً: محدوده پیشنهادی UTM کرمان)"
+            className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2"
+          />
+          <select
+            value={utmZone}
+            onChange={(e) => setUtmZone(Number(e.target.value))}
+            className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2"
+            title="زون UTM ایران"
+          >
+            <option value={38}>UTM Zone 38N (غرب ایران)</option>
+            <option value={39}>UTM Zone 39N (مرکز ایران)</option>
+            <option value={40}>UTM Zone 40N (شرق / کرمان / خراسان)</option>
+            <option value={41}>UTM Zone 41N (شرق سیستان)</option>
+          </select>
+          <input
+            type="file"
+            accept=".kml,.geojson,.json,.csv,.txt,.zip"
+            onChange={(e) => setGisFile(e.target.files?.[0] || null)}
+            className="text-xs file:mr-0 file:ml-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-cyan-50 file:text-cyan-800 file:font-semibold"
+          />
+          <button
+            type="submit"
+            disabled={!gisFile || uploading}
+            className="bg-cyan-700 hover:bg-cyan-800 disabled:opacity-50 text-white font-semibold px-4 py-2 rounded-xl cursor-pointer shrink-0"
+          >
+            {uploading ? 'در حال تبدیل مختصات...' : 'بارگذاری روی نقشه'}
+          </button>
+        </form>
+      )}
+
       {/* Legend */}
       <div className="flex flex-wrap items-center gap-4 text-xs bg-white px-4 py-2.5 rounded-xl border border-slate-200/80">
         <span className="font-semibold text-slate-700">راهنمای رنگ‌بندی:</span>
@@ -208,17 +308,15 @@ export const GISMapView: React.FC<GISMapViewProps> = ({ mines, stages, team, onS
           <span className="w-3 h-3 rounded-full bg-purple-600 inline-block" /> مزایده‌ای
         </span>
         <span className="flex items-center gap-1.5">
-          <span className="w-3 h-3 rounded-full bg-sky-600 inline-block" /> مورد تقاضا / شناسایی
+          <span className="w-3 h-3 rounded-full bg-cyan-600 inline-block" /> لایه‌های آپلودشده ({toFaDigits(gisLayers.length)})
         </span>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Map Container */}
         <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-xs relative">
           <div ref={mapContainerRef} className="w-full h-[520px] z-0" />
         </div>
 
-        {/* Right Side Mine List & Focused Card */}
         <div className="lg:col-span-4 space-y-3">
           {focusedMine && (
             <div className="bg-[#12333D] text-white rounded-2xl p-4 shadow-sm">

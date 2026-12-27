@@ -57,13 +57,14 @@ interface MineDossierViewProps {
   onToggleSubtask: (taskId: string, subtaskId: string) => void;
   onApproveOrRejectTask: (taskId: string, approved: boolean, feedback: string) => void;
   onAddTask: (mineId: string, projectId: string, title: string, assigneeId: string, dueDate: string) => void;
-  onAddDocument: (doc: Omit<DocumentItem, 'id'>) => void;
+  onAddDocument: (doc: Omit<DocumentItem, 'id'>, file?: File | null) => void;
   onAddExpense: (exp: Omit<ExpenseItem, 'id'>) => void;
   onAddComment: (
     mineId: string,
     text: string,
     attachmentType?: 'image' | 'file' | 'audio' | 'video',
-    attachmentName?: string
+    attachmentName?: string,
+    file?: File | null
   ) => void;
 }
 
@@ -116,6 +117,7 @@ export const MineDossierView: React.FC<MineDossierViewProps> = ({
   const [docType, setDocType] = useState<DocumentItem['docType']>('نامه صادره');
   const [docLetterNum, setDocLetterNum] = useState('زم-۱۴۰۵/');
   const [docParty] = useState('اداره کل صمت استان');
+  const [docFile, setDocFile] = useState<File | null>(null);
 
   // New expense form
   const [expTitle, setExpTitle] = useState('');
@@ -126,6 +128,7 @@ export const MineDossierView: React.FC<MineDossierViewProps> = ({
   const [commentText, setCommentText] = useState('');
   const [attachType, setAttachType] = useState<'image' | 'file' | 'audio' | 'video' | undefined>(undefined);
   const [attachName, setAttachName] = useState('');
+  const [commentFile, setCommentFile] = useState<File | null>(null);
 
   const currentStage = stages.find((s) => s.id === mine.stageId) || stages[0];
   const nextStage = stages.find((s) => s.order === currentStage.order + 1);
@@ -168,18 +171,22 @@ export const MineDossierView: React.FC<MineDossierViewProps> = ({
   const handleCreateDoc = (e: React.FormEvent) => {
     e.preventDefault();
     if (!docTitle.trim()) return;
-    onAddDocument({
-      mineId: mine.id,
-      title: docTitle.trim(),
-      docType,
-      letterNumber: docLetterNum.trim() || 'ثبت-۱۴۰۵',
-      date: '۱۴۰۵/۱۰/۰۵',
-      senderOrReceiver: docParty.trim() || 'داخلی',
-      uploadedBy: currentUser.name,
-      fileSize: '۱.۹ مگابایت',
-      status: 'معتبر',
-    });
+    onAddDocument(
+      {
+        mineId: mine.id,
+        title: docTitle.trim(),
+        docType,
+        letterNumber: docLetterNum.trim() || 'ثبت-۱۴۰۵',
+        date: '۱۴۰۵/۱۰/۰۵',
+        senderOrReceiver: docParty.trim() || 'داخلی',
+        uploadedBy: currentUser.name,
+        fileSize: docFile ? `${Math.max(1, Math.round(docFile.size / 1024))} کیلوبایت` : 'ثبت متنی',
+        status: 'معتبر',
+      },
+      docFile
+    );
     setDocTitle('');
+    setDocFile(null);
   };
 
   const handleCreateExpense = (e: React.FormEvent) => {
@@ -201,11 +208,18 @@ export const MineDossierView: React.FC<MineDossierViewProps> = ({
 
   const handleSendComment = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!commentText.trim() && !attachName) return;
-    onAddComment(mine.id, commentText.trim() || `پیوست ${attachName}`, attachType, attachName || undefined);
+    if (!commentText.trim() && !attachName && !commentFile) return;
+    onAddComment(
+      mine.id,
+      commentText.trim() || `پیوست ${commentFile?.name || attachName}`,
+      attachType,
+      commentFile?.name || attachName || undefined,
+      commentFile
+    );
     setCommentText('');
     setAttachType(undefined);
     setAttachName('');
+    setCommentFile(null);
   };
 
   return (
@@ -831,12 +845,17 @@ export const MineDossierView: React.FC<MineDossierViewProps> = ({
               placeholder="شماره نامه / ثبت"
               className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2"
             />
+            <input
+              type="file"
+              onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+              className="md:col-span-4 text-xs file:ml-2 file:py-1 file:px-3 file:rounded-lg file:border-0 file:bg-teal-50 file:text-teal-800 file:font-semibold"
+            />
             <button
               type="submit"
               className="inline-flex items-center justify-center gap-1.5 bg-[#1D7A6E] hover:bg-[#166258] text-white font-semibold px-3 py-2 rounded-lg transition cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" />
-              ثبت سند / مکاتبه
+              ثبت و آپلود سند
             </button>
           </form>
 
@@ -855,7 +874,19 @@ export const MineDossierView: React.FC<MineDossierViewProps> = ({
               <tbody className="divide-y divide-slate-100">
                 {documents.map((d) => (
                   <tr key={d.id} className="hover:bg-slate-50">
-                    <td className="py-3 px-4 font-bold text-[#12333D]">{d.title}</td>
+                    <td className="py-3 px-4 font-bold text-[#12333D]">
+                      <div>{d.title}</div>
+                      {d.downloadUrl && (
+                        <a
+                          href={d.downloadUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[11px] font-semibold text-[#1D7A6E] hover:underline"
+                        >
+                          دانلود فایل پیوست ({d.originalFilename || d.fileSize})
+                        </a>
+                      )}
+                    </td>
                     <td className="py-3 px-4">
                       <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded">{d.docType}</span>
                     </td>
@@ -982,6 +1013,16 @@ export const MineDossierView: React.FC<MineDossierViewProps> = ({
                   </div>
                   <div className="font-bold text-xs text-[#12333D] mt-0.5">{ev.title}</div>
                   <p className="text-xs text-slate-600 mt-1 leading-relaxed">{ev.detail}</p>
+                  {ev.attachmentUrl && (
+                    <a
+                      href={ev.attachmentUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-block mt-1.5 text-[11px] font-semibold text-[#1D7A6E] hover:underline"
+                    >
+                      مشاهده / دانلود پیوست ({ev.attachmentName || 'فایل'})
+                    </a>
+                  )}
                 </div>
               ))}
             </div>
@@ -1004,6 +1045,13 @@ export const MineDossierView: React.FC<MineDossierViewProps> = ({
                   onChange={(e) => setCommentText(e.target.value)}
                   placeholder="گزارش آخرین پیگیری یا توضیح برای تیم بنویسید..."
                   className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-[#1D7A6E]/30"
+                />
+
+                <input
+                  type="file"
+                  accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.xlsx,.kml,.zip"
+                  onChange={(e) => setCommentFile(e.target.files?.[0] || null)}
+                  className="w-full text-[11px] file:ml-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-slate-100 file:text-slate-700 file:font-semibold"
                 />
 
                 <div className="flex flex-wrap items-center gap-1.5">

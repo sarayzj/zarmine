@@ -3,3 +3,9 @@ dist
 dist-single
 ZarMine-Prototype.html
 *.local
+backend/.venv
+backend/__pycache__
+backend/*.db
+backend/uploads/*
+!backend/uploads/.gitkeep
+.pytest_cache
