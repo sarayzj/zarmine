@@ -1,0 +1,9 @@
+node_modules
+dist
+dist-single
+backend/.venv
+backend/__pycache__
+backend/*.db
+.git
+.pytest_cache
+ZarMine-Prototype.html

@@ -1,0 +1,21 @@
+services:
+  zarmine:
+    build: .
+    container_name: zarmine-app
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - DATABASE_URL=${DATABASE_URL:-sqlite:////app/data/zarmine.db}
+      - ZARMINE_SECRET_KEY=${ZARMINE_SECRET_KEY:-change-this-to-a-long-random-secret-key}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - ZARMINE_AI_MODEL=${ZARMINE_AI_MODEL:-openai/gpt-4o-mini}
+    volumes:
+      - zarmine_data:/app/data
+      - zarmine_uploads:/app/backend/uploads
+
+volumes:
+  zarmine_data:
+  zarmine_uploads:
